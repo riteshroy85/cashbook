@@ -4,7 +4,7 @@
  *
  * Bound to a Google Sheet with two tabs (both created by setup()):
  *   Users : Name | PIN | Active (TRUE/FALSE) | Admin (TRUE for admins)
- *   Cash  : Entered At | Date | Type (In/Out) | Amount | Category | Comment | Entered By | ID | Status
+ *   Cash  : Entered At | Date | Type (In/Out) | Amount | Category | Comment | Entered By | ID | Status | Last Edited
  * Balance = sum of In minus sum of Out, ignoring rows whose Status is "Void".
  * Entries are never deleted from the sheet: "removing" one marks it Void, so there is always an audit trail.
  */
@@ -23,8 +23,8 @@ var CATEGORIES = {
 };
 
 // Cash column numbers
-var C = { AT: 1, DATE: 2, TYPE: 3, AMOUNT: 4, CATEGORY: 5, COMMENT: 6, BY: 7, ID: 8, STATUS: 9 };
-var HEADERS = ['Entered At', 'Date', 'Type', 'Amount', 'Category', 'Comment', 'Entered By', 'ID', 'Status'];
+var C = { AT: 1, DATE: 2, TYPE: 3, AMOUNT: 4, CATEGORY: 5, COMMENT: 6, BY: 7, ID: 8, STATUS: 9, EDITED: 10 };
+var HEADERS = ['Entered At', 'Date', 'Type', 'Amount', 'Category', 'Comment', 'Entered By', 'ID', 'Status', 'Last Edited'];
 var USER_HEADERS = ['Name', 'PIN', 'Active', 'Admin'];
 
 /**
@@ -63,6 +63,7 @@ function doGet() {
  * Body (JSON sent as text/plain): { action, pin, deviceId, ... }
  *   login : pin                                   -> { name, admin, categories, summary, recent }
  *   save  : date, type, amount, category, comment -> { summary, recent }
+ *   edit  : id, date, type, amount, category, comment -> { summary, recent }
  *   void  : id                                    -> { summary, recent }
  */
 function doPost(e) {
@@ -79,6 +80,9 @@ function doPost(e) {
     } else if (req.action === 'save') {
       save_(user, req);
       return json_({ ok: true, data: state_() });
+    } else if (req.action === 'edit') {
+      edit_(user, req);
+      return json_({ ok: true, data: state_() });
     } else if (req.action === 'void') {
       void_(user, req);
       return json_({ ok: true, data: state_() });
@@ -93,8 +97,50 @@ function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-/** Appends one entry. Amount must be a positive number; category must belong to the chosen type. */
+/** Appends one entry. */
 function save_(user, req) {
+  var f = fields_(req);
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var sheet = logSheet_();
+    sheet.appendRow([new Date(), f.date, f.type, f.amount, f.category, f.comment, user.name, Utilities.getUuid(), '', '']);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Changes date, type, amount, category and comment of an existing entry in place. The person who entered it,
+ * or any admin, may do this. Entered At / Entered By stay as they were; "Last Edited" records who changed it and when.
+ */
+function edit_(user, req) {
+  var f = fields_(req);
+  var id = String(req.id || '');
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var sheet = logSheet_();
+    var rows = sheet.getDataRange().getDisplayValues();
+    for (var i = rows.length - 1; i >= 1; i--) {
+      if (rows[i][C.ID - 1] !== id) continue;
+      if (rows[i][C.STATUS - 1] === 'Void') throw new Error('That entry was removed, so it can no longer be edited.');
+      if (!user.admin && rows[i][C.BY - 1] !== user.name) throw new Error('Only the person who entered it, or an admin, can edit it.');
+      var stamp = user.name + ' ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+      sheet.getRange(i + 1, C.DATE, 1, 5).setValues([[f.date, f.type, f.amount, f.category, f.comment]]);
+      sheet.getRange(i + 1, C.EDITED).setValue(stamp);
+      SpreadsheetApp.flush();
+      return;
+    }
+    throw new Error('Entry not found.');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Validates the entry fields in a request. Amount must be positive; category must belong to the chosen type. */
+function fields_(req) {
   var date = checkDate_(req.date);
   var type = req.type === 'In' ? 'In' : req.type === 'Out' ? 'Out' : '';
   if (!type) throw new Error('Choose Cash In or Cash Out.');
@@ -108,16 +154,7 @@ function save_(user, req) {
   if (CATEGORIES[type].indexOf(category) < 0) throw new Error('Choose a category.');
 
   var comment = String(req.comment || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-
-  var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
-  try {
-    var sheet = logSheet_();
-    sheet.appendRow([new Date(), date, type, amount, category, comment, user.name, Utilities.getUuid(), '']);
-    SpreadsheetApp.flush();
-  } finally {
-    lock.releaseLock();
-  }
+  return { date: date, type: type, amount: amount, category: category, comment: comment };
 }
 
 /** Marks an entry Void. The person who entered it, or any admin, may do this. */
@@ -165,7 +202,7 @@ function state_() {
     if (recent.length < RECENT_COUNT) {
       recent.push({
         id: r[C.ID - 1], date: date, type: isIn ? 'In' : 'Out', amount: amt, category: r[C.CATEGORY - 1],
-        comment: String(r[C.COMMENT - 1]), by: r[C.BY - 1], voided: voided
+        comment: String(r[C.COMMENT - 1]), by: r[C.BY - 1], voided: voided, edited: !!r[C.EDITED - 1]
       });
     }
   }

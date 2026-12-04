@@ -90,7 +90,12 @@
   .entry .amt { font-weight:700; white-space:nowrap; text-align:right; }
   .entry .amt.in { color:var(--in); } .entry .amt.out { color:var(--out); }
   .entry.void .cat, .entry.void .amt { text-decoration:line-through; opacity:.5; }
-  .entry .rm { display:block; margin:4px 0 0 auto; background:none; border:0; color:var(--err); font-size:.75rem; padding:2px 0; }
+  .entry .rm, .entry .ed { display:inline-block; margin:4px 0 0 12px; background:none; border:0; color:var(--err); font-size:.8rem; padding:6px 0; }
+  .entry .ed { color:var(--accent); font-weight:600; }
+  .entry .acts { text-align:right; }
+  .editbar { margin-top:16px; padding:10px 12px; border-radius:10px; background:rgba(194,65,12,.12); color:var(--out); font-size:.9rem;
+             display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .editbar button { background:none; border:0; color:var(--text); text-decoration:underline; font-size:.9rem; padding:4px; }
   .badge { display:inline-block; margin-left:6px; padding:1px 7px; border-radius:999px; font-size:.65rem; font-weight:600;
            background:rgba(128,128,128,.2); color:var(--muted); vertical-align:middle; }
   .empty { padding:16px 0; text-align:center; }
@@ -131,6 +136,8 @@
       <div class="out">Out this month<b id="monthOut">--</b></div>
     </div>
 
+    <div class="editbar hidden" id="editBar"><span>Editing an entry</span><button type="button" id="cancelEdit">Cancel</button></div>
+
     <label for="date">Date</label>
     <input type="date" id="date">
 
@@ -167,6 +174,8 @@
   var type = 'In';
   var category = '';
   var categories = { In: [], Out: [] };
+  var me = { name: '', admin: false };
+  var editingId = '';   // id of the entry being edited, or '' when adding a new one
   var $ = function (id) { return document.getElementById(id); };
 
   var money = new Intl.NumberFormat(undefined, { style: 'currency', currency: CURRENCY });
@@ -248,6 +257,7 @@
     api({ action: 'login' })
       .then(function (r) {
         categories = r.categories;
+        me = { name: r.name, admin: r.admin };
         $('hello').textContent = 'Hi, ' + r.name;
         $('date').value = todayStr();
         setType('In');
@@ -276,14 +286,14 @@
     return n;
   }
 
-  function setType(t) {
+  function setType(t, keepCategory) {
     type = t;
-    category = '';
+    if (!keepCategory) category = '';
     $('typeIn').classList.toggle('on', t === 'In');
     $('typeOut').classList.toggle('on', t === 'Out');
     $('chips').innerHTML = '';
     categories[t].forEach(function (c) {
-      var b = el('button', '', c);
+      var b = el('button', c === category ? 'on' : '', c);
       b.type = 'button';
       b.onclick = function () {
         category = c;
@@ -292,8 +302,34 @@
       $('chips').appendChild(b);
     });
   }
-  $('typeIn').onclick = function () { setType('In'); };
-  $('typeOut').onclick = function () { setType('Out'); };
+
+  // Put an existing entry into the form; Save then updates it instead of adding a new one.
+  function startEdit(en) {
+    editingId = en.id;
+    category = en.category;
+    $('date').value = en.date;
+    $('amount').value = en.amount;
+    $('comment').value = en.comment;
+    setType(en.type, true);
+    $('editBar').classList.remove('hidden');
+    $('saveBtn').textContent = 'Update entry';
+    msg('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function endEdit() {
+    editingId = '';
+    $('editBar').classList.add('hidden');
+    $('saveBtn').textContent = 'Save';
+    $('amount').value = ''; $('comment').value = '';
+    $('date').value = todayStr();
+    setType('In');
+  }
+  $('cancelEdit').onclick = endEdit;
+
+  // Switching type while editing keeps the chosen category when the new type offers it too (both lists match today).
+  $('typeIn').onclick = function () { setType('In', categories.In.indexOf(category) >= 0); };
+  $('typeOut').onclick = function () { setType('Out', categories.Out.indexOf(category) >= 0); };
 
   // Balance, month totals and the recent list from the server's latest numbers.
   function render(st) {
@@ -309,6 +345,7 @@
       var main = el('div', 'main');
       var cat = el('div', 'cat', en.category);
       if (en.voided) cat.appendChild(el('span', 'badge', 'Removed'));
+      else if (en.edited) cat.appendChild(el('span', 'badge', 'Edited'));
       main.appendChild(cat);
       if (en.comment) main.appendChild(el('div', 'meta', en.comment));
       main.appendChild(el('div', 'meta', fmtDate(en.date) + ' · ' + en.by));
@@ -316,16 +353,21 @@
 
       var side = el('div');
       side.appendChild(el('div', 'amt ' + (en.type === 'In' ? 'in' : 'out'), (en.type === 'In' ? '+' : '−') + money.format(en.amount)));
-      if (!en.voided) {
+      // Only the person who entered it, or an admin, can change it (the script checks this too).
+      if (!en.voided && (me.admin || en.by === me.name)) {
+        var acts = el('div', 'acts');
+        var ed = el('button', 'ed', 'Edit');
+        ed.onclick = function () { startEdit(en); };
         var rm = el('button', 'rm', 'Remove');
         rm.onclick = function () {
           if (!confirm('Remove this entry?\n\n' + en.category + ' ' + money.format(en.amount) + '\n\nIt stays in the sheet marked "Void" and no longer counts toward the balance.')) return;
           msg('Removing…');
           api({ action: 'void', id: en.id })
-            .then(function (st2) { render(st2); msg('Entry removed.', 'ok'); })
+            .then(function (st2) { if (editingId === en.id) endEdit(); render(st2); msg('Entry removed.', 'ok'); })
             .catch(function (e) { msg(e.message, 'err'); });
         };
-        side.appendChild(rm);
+        acts.appendChild(ed); acts.appendChild(rm);
+        side.appendChild(acts);
       }
       row.appendChild(side);
       list.appendChild(row);
@@ -344,13 +386,17 @@
     if (!category) return msg('Choose a category.', 'err');
     $('saveBtn').disabled = true;
     msg('Saving…');
-    api({ action: 'save', date: $('date').value, type: type, amount: amount, category: category, comment: $('comment').value })
+    var wasEditing = !!editingId;
+    api({ action: wasEditing ? 'edit' : 'save', id: editingId, date: $('date').value, type: type, amount: amount, category: category, comment: $('comment').value })
       .then(function (st) {
         render(st);
-        // Keep date and type for the next entry; clear the rest.
-        $('amount').value = ''; $('comment').value = '';
-        setType(type);
-        msg('Saved ✓', 'ok');
+        if (wasEditing) endEdit();
+        else {
+          // Keep date and type for the next entry; clear the rest.
+          $('amount').value = ''; $('comment').value = '';
+          setType(type);
+        }
+        msg(wasEditing ? 'Entry updated ✓' : 'Saved ✓', 'ok');
       })
       .catch(function (e) { msg(e.message, 'err'); })
       .then(function () { $('saveBtn').disabled = false; });
@@ -358,7 +404,7 @@
 
   $('logout').onclick = function () {
     pin = ''; drawDots();
-    ['amount', 'comment'].forEach(function (id) { $(id).value = ''; });
+    endEdit();
     show('loginView');
   };
 

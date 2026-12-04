@@ -44,8 +44,9 @@ Note: a free GitHub account needs the repository to be **public** for Pages. The
 ## How it works
 
 - **Entry:** Date (defaults to today), Cash In / Cash Out toggle, amount, category and a comment. The categories are Catering, Till, Salary and Others for both In and Out. Edit them in `CATEGORIES` at the top of `Code.gs`, then redeploy.
-- **Sheet columns (`Cash` tab):** Entered At, Date, Type, Amount, Category, Comment, Entered By, ID, Status.
+- **Sheet columns (`Cash` tab):** Entered At, Date, Type, Amount, Category, Comment, Entered By, ID, Status, Last Edited.
 - **Balance** = total In minus total Out, ignoring voided rows. It is calculated by the script, so it stays correct if you add older entries by hand in the sheet (fill in an ID so they show up).
+- **Editing an entry:** tap **Edit** on a recent entry. It loads into the form; change anything and tap **Update entry** (or Cancel). The row is updated in place and the `Last Edited` column records who changed it and when. The person who entered it or an admin can do this.
 - **Removing an entry:** the "Remove" link on a recent entry marks the row `Void` (it is never deleted, so there is an audit trail). The person who entered it or an admin can do this.
 - **Lockout:** 5 wrong PINs lock that phone for 10 minutes; 30 wrong PINs across all phones pauses sign-in for 10 minutes.
 - Times use the script's time zone (**Project Settings** in Apps Script). Check it is correct.
