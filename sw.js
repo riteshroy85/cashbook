@@ -1,6 +1,6 @@
 // Minimal service worker: makes the app installable and loads the screen fast.
 // API calls are never cached; the app needs a connection to save entries.
-var CACHE = 'cashbook-v3';
+var CACHE = 'cashbook-v4';
 var SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', function (e) {
@@ -18,7 +18,8 @@ self.addEventListener('activate', function (e) {
 // Network first so updates show up; fall back to cache when offline.
 self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(fetch(e.request).then(function (res) {
+  // cache:'no-cache' makes the browser revalidate instead of reusing its own (up to 10 min) HTTP cache.
+  e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(function (res) {
     var copy = res.clone();
     caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
     return res;
