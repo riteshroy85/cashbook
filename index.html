@@ -106,6 +106,8 @@
   .card.login #msg:not(:empty) { background:transparent; }
   .err { color:var(--err); } .ok { color:var(--in); }
   .hidden { display:none; }
+  .email { width:100%; height:48px; margin-top:16px; padding:0 14px; font:inherit; font-size:1rem; text-align:center;
+           color:var(--text); background:var(--card); border:1.5px solid var(--muted); border-radius:12px; }
 </style>
 </head>
 <body>
@@ -117,7 +119,8 @@
       <rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>
     </svg>
     <h1>Cash Book</h1>
-    <div class="muted">Enter your PIN</div>
+    <div class="muted">Log in with your Timesheet email and PIN</div>
+    <input type="email" id="email" class="email" placeholder="Email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
     <div class="dots" id="dots"></div>
     <div class="pad" id="pad"></div>
     <button class="unlock" id="unlock" disabled>Unlock</button>
@@ -171,6 +174,7 @@
 
   var PIN_LEN_MAX = 8;
   var pin = '';
+  var email = '';       // set at login, kept in memory with the PIN
   var type = 'In';
   var category = '';
   var categories = { In: [], Out: [] };
@@ -189,6 +193,9 @@
       return id;
     } catch (e) { return 'unknown'; }
   })();
+
+  // The email is remembered on this phone (it is not secret); the PIN never is.
+  try { $('email').value = localStorage.getItem('email') || ''; } catch (e) {}
 
   // ---- keypad ----
   ['1','2','3','4','5','6','7','8','9','','0','⌫'].forEach(function (k) {
@@ -220,6 +227,7 @@
   // Desktop keyboard support (only on the PIN screen).
   document.addEventListener('keydown', function (e) {
     if ($('loginView').classList.contains('hidden')) return;
+    if (e.target === $('email')) { if (e.key === 'Enter') submitPin(); return; }   // typing the email, not the PIN
     if (/^\d$/.test(e.key)) press(e.key);
     else if (e.key === 'Backspace') press('⌫');
     else if (e.key === 'Enter') submitPin();
@@ -236,6 +244,7 @@
   // ---- API ----
   // text/plain keeps this a "simple" request, so the browser skips the CORS preflight Apps Script can't answer.
   function api(body) {
+    body.email = email;
     body.pin = pin;
     body.deviceId = deviceId;
     return fetch(API_URL, {
@@ -251,6 +260,8 @@
   }
 
   function submitPin() {
+    email = $('email').value.trim().toLowerCase();
+    if (!email) { msg('Enter your email', 'err'); return; }
     if (!pin) return;
     $('unlock').disabled = true;
     msg('Checking…');
@@ -258,6 +269,7 @@
       .then(function (r) {
         categories = r.categories;
         me = { name: r.name, admin: r.admin };
+        try { localStorage.setItem('email', email); } catch (e) {}
         $('hello').textContent = 'Hi, ' + r.name;
         $('date').value = todayStr();
         setType('In');
@@ -403,7 +415,7 @@
   };
 
   $('logout').onclick = function () {
-    pin = ''; drawDots();
+    pin = ''; email = ''; drawDots();
     endEdit();
     show('loginView');
   };

@@ -3,16 +3,22 @@
  * and calls this web app with POST requests.
  *
  * Bound to a Google Sheet with two tabs (both created by setup()):
- *   Users : Name | PIN | Active (TRUE/FALSE) | Admin (TRUE for admins)
- *   Cash  : Entered At | Date | Type (In/Out) | Amount | Category | Comment | Entered By | ID | Status | Last Edited
+ *   Access : Email | Active (TRUE/FALSE) | Admin (TRUE for admins)
+ *   Cash   : Entered At | Date | Type (In/Out) | Amount | Category | Comment | Entered By | ID | Status | Last Edited
  * Balance = sum of In minus sum of Out, ignoring rows whose Status is "Void".
+ * People log in with the email + PIN they have in the Timesheet app (TIMESHEET_SHEET_ID below). Being a Timesheet
+ * user is not enough: their email must also be listed, and Active, in the Access tab of this sheet.
  * Entries are never deleted from the sheet: "removing" one marks it Void, so there is always an audit trail.
  */
 
-var USERS_SHEET = 'Users';
+var ACCESS_SHEET = 'Access';
 var LOG_SHEET = 'Cash';
-var MAX_FAILS = 5;           // wrong PINs allowed per phone before locking it out...
-var MAX_FAILS_GLOBAL = 30;   // ...and across all phones together
+// The long id in the Timesheet sheet's URL (docs.google.com/spreadsheets/d/<ID>/edit). It must be owned by, or
+// shared with, the Google account that owns this script.
+var TIMESHEET_SHEET_ID = '';
+var TIMESHEET_USERS_TAB = 'Users'; // columns: Name | Email | PIN | Active | Admin
+var OWNER_EMAIL = '';              // used by setup(): this Timesheet user becomes the first admin
+var MAX_FAILS = 5;           // wrong PINs allowed per email and per phone before locking out
 var LOCKOUT_SECONDS = 600;
 var RECENT_COUNT = 15;       // entries shown on the landing page
 
@@ -25,24 +31,29 @@ var CATEGORIES = {
 // Cash column numbers
 var C = { AT: 1, DATE: 2, TYPE: 3, AMOUNT: 4, CATEGORY: 5, COMMENT: 6, BY: 7, ID: 8, STATUS: 9, EDITED: 10 };
 var HEADERS = ['Entered At', 'Date', 'Type', 'Amount', 'Category', 'Comment', 'Entered By', 'ID', 'Status', 'Last Edited'];
-var USER_HEADERS = ['Name', 'PIN', 'Active', 'Admin'];
+var ACCESS_HEADERS = ['Email', 'Active', 'Admin'];
 
 /**
  * Run once from the Apps Script editor (select "setup" > Run) on a blank Sheet.
- * Safe to run again. To add people, type a row in the Users tab: Name | PIN | TRUE | (TRUE for admin).
- * PINs must be unique, 4 to 8 digits.
+ * Safe to run again. Set OWNER_EMAIL first: that person becomes the first admin.
+ * To give someone access, they must already be a Timesheet user; add a row to the Access tab:
+ * their Timesheet email | TRUE | (TRUE for admin). Set Active to FALSE, or delete the row, to remove access.
  */
 function setup() {
   var ss = SpreadsheetApp.getActive();
 
-  var users = ss.getSheetByName(USERS_SHEET) || ss.insertSheet(USERS_SHEET);
-  if (users.getLastRow() === 0) {
-    users.appendRow(USER_HEADERS);
-    users.setFrozenRows(1);
+  var access = ss.getSheetByName(ACCESS_SHEET) || ss.insertSheet(ACCESS_SHEET);
+  if (access.getLastRow() === 0) {
+    access.appendRow(ACCESS_HEADERS);
+    access.setFrozenRows(1);
   }
-  users.getRange(1, 1, 1, USER_HEADERS.length).setValues([USER_HEADERS]);
-  users.getRange('B:B').setNumberFormat('@'); // keep leading zeros in PINs
-  styleHeader_(users.getRange(1, 1, 1, USER_HEADERS.length));
+  access.getRange(1, 1, 1, ACCESS_HEADERS.length).setValues([ACCESS_HEADERS]);
+  styleHeader_(access.getRange(1, 1, 1, ACCESS_HEADERS.length));
+  if (access.getLastRow() < 2) {
+    var owner = String(OWNER_EMAIL).trim().toLowerCase();
+    if (!owner) throw new Error('Set OWNER_EMAIL at the top of Code.gs (your Timesheet email), then run setup again.');
+    access.appendRow([owner, true, true]);
+  }
 
   var log = logSheet_();
   log.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
@@ -60,8 +71,8 @@ function doGet() {
 }
 
 /**
- * Body (JSON sent as text/plain): { action, pin, deviceId, ... }
- *   login : pin                                   -> { name, admin, categories, summary, recent }
+ * Body (JSON sent as text/plain): { action, email, pin, deviceId, ... }
+ *   login : (nothing more)                               -> { name, admin, categories, summary, recent }
  *   save  : date, type, amount, category, comment -> { summary, recent }
  *   edit  : id, date, type, amount, category, comment -> { summary, recent }
  *   void  : id                                    -> { summary, recent }
@@ -69,7 +80,7 @@ function doGet() {
 function doPost(e) {
   try {
     var req = JSON.parse(e.postData.contents);
-    var user = authenticate_(req.pin, String(req.deviceId || '').slice(0, 64));
+    var user = authenticate_(req.email, req.pin, String(req.deviceId || '').slice(0, 64));
 
     if (req.action === 'login') {
       var data = state_();
@@ -212,23 +223,38 @@ function state_() {
 
 // ---------- helpers ----------
 
-/** Checks the PIN against active users. Wrong PINs are counted per phone and overall. */
-function authenticate_(pin, deviceId) {
+/**
+ * Same rules as the Timesheet app: email + PIN, wrong attempts counted per email and per phone. The email and PIN
+ * must match an active Timesheet user, and the email must also be active in the Access tab here.
+ * A wrong email and a wrong PIN give the same message.
+ */
+function authenticate_(email, pin, deviceId) {
+  email = String(email || '').trim().toLowerCase();
   pin = String(pin || '').trim();
-  var keys = [['fails_d_' + deviceId, MAX_FAILS], ['fails_all', MAX_FAILS_GLOBAL]];
+  var keys = [['fails_d_' + deviceId, MAX_FAILS], ['fails_e_' + email, MAX_FAILS]];
   checkLockout_(keys);
 
-  var rows = SpreadsheetApp.getActive().getSheetByName(USERS_SHEET).getDataRange().getDisplayValues();
+  var ts = null;
+  if (!TIMESHEET_SHEET_ID) throw new Error('TIMESHEET_SHEET_ID is not set in Code.gs.');
+  var rows = SpreadsheetApp.openById(TIMESHEET_SHEET_ID).getSheetByName(TIMESHEET_USERS_TAB).getDataRange().getDisplayValues();
   for (var i = 1; i < rows.length; i++) {
-    var active = String(rows[i][2]).toUpperCase() !== 'FALSE';
-    var rowPin = String(rows[i][1]).trim();
-    if (pin && active && rowPin && rowPin === pin) {
-      clearFails_([keys[0]]);
-      return { name: String(rows[i][0]).trim(), admin: String(rows[i][3]).trim().toUpperCase() === 'TRUE' };
+    var active = String(rows[i][3]).toUpperCase() !== 'FALSE';
+    var rowPin = String(rows[i][2]).trim();
+    if (email && pin && active && rowPin && String(rows[i][1]).trim().toLowerCase() === email && rowPin === pin) {
+      ts = { name: String(rows[i][0]).trim() };
+      break;
     }
   }
-  recordFail_(keys);
-  throw new Error('Incorrect PIN.');
+  if (!ts) { recordFail_(keys); throw new Error('Incorrect email or PIN.'); }
+  clearFails_(keys);
+
+  var acc = SpreadsheetApp.getActive().getSheetByName(ACCESS_SHEET).getDataRange().getDisplayValues();
+  for (var j = 1; j < acc.length; j++) {
+    if (String(acc[j][0]).trim().toLowerCase() === email && String(acc[j][1]).toUpperCase() !== 'FALSE') {
+      return { name: ts.name, email: email, admin: String(acc[j][2]).trim().toUpperCase() === 'TRUE' };
+    }
+  }
+  throw new Error('You do not have access to the Cash Book. Ask an admin to add you.');
 }
 
 // Lockout counters live in the script cache. keys is a list of [cacheKey, maxFails].
